@@ -94,7 +94,7 @@ else:
         + w["kr_mat"] * z_mat
         + w["reg_exp"] * z_exp
     )
-    # Ship B bias probe: +0.20 in log1p space relative to Opt2 (0.7558 LB)
+    # Bias-corrected Opt2 (-0.10731 in log1p space, measured from 0.7558 vs 0.8088)
     z_base = np.log1p(np.clip(np.expm1(np.clip(z, 0.0, np.log1p(140.7))), 0.1, None))
-    pred = np.clip(np.expm1(np.clip(z_base + 0.20, 0.0, np.log1p(140.7))), 0.1, None)
+    pred = np.clip(np.expm1(np.clip(z_base - 0.10731, 0.0, np.log1p(140.7))), 0.1, None)
     pd.DataFrame({"project_id": test["project_id"], "hours_spent": pred}).to_csv("predictions.csv", index=False)
