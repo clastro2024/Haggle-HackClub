@@ -94,7 +94,9 @@ else:
         + w["kr_mat"] * z_mat
         + w["reg_exp"] * z_exp
     )
-    # Bias-corrected Opt2 (-0.10731 in log1p space, measured from 0.7558 vs 0.8088)
+    # Ship 2 slope calibration: shrink variance around test mean (b=0.85) + -0.10731 bias correction
     z_base = np.log1p(np.clip(np.expm1(np.clip(z, 0.0, np.log1p(140.7))), 0.1, None))
-    pred = np.clip(np.expm1(np.clip(z_base - 0.10731, 0.0, np.log1p(140.7))), 0.1, None)
+    z_mean = float(np.mean(z_base))
+    z_cal = z_mean + 0.85 * (z_base - z_mean) - 0.10731
+    pred = np.clip(np.expm1(np.clip(z_cal, 0.0, np.log1p(140.7))), 0.1, None)
     pd.DataFrame({"project_id": test["project_id"], "hours_spent": pred}).to_csv("predictions.csv", index=False)
