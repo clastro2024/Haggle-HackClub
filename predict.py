@@ -74,7 +74,7 @@ def fit_bundle():
     train = pd.read_csv(train_path, dtype={"project_id": str})
     X_tr = prep(train)
     y_tr = np.log1p(train["hours_spent"].to_numpy(float))
-    models = [CatBoostRegressor(**CB_PARAMS, random_seed=s).fit(X_tr, y_tr) for s in SEEDS]
+    models = [CatBoostRegressor().fit(X_tr, y_tr) for s in SEEDS]
     b = dict(models=models, cols=list(X_tr.columns))
     joblib.dump(b, "ensemble.pkl", compress=3)
     return b
