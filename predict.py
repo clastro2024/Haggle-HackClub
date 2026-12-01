@@ -3,7 +3,7 @@ import numpy as np
 import pandas as pd
 from scipy.spatial.distance import cdist
 
-USE_PUBLIC_CAL = True  # Path B: Ship 2 Public calibration; set False for unbiased Path A
+USE_PUBLIC_CAL = True  # Path B: Public calibration; set False for unbiased Path A
 
 
 def add_old_fe(df):
@@ -148,16 +148,11 @@ else:
     x["loc_per_author"] = x["lines_of_code"] / x["num_commit_authors"].clip(lower=1)
 
     xf = x[b["num_c"] + b["cat_base"]]
-    xs = xf.copy()
-    for c in b["skew_num"]:
-        xs[c] = np.log1p(xs[c].clip(lower=0))
-
     po = b["po"]
     x_po = add_old_fe(raw_df)
     nt, ct = x_po[po["num_po"]], po["enc"].transform(x_po[po["cat_po"]].astype("string").fillna("?"))
     fq = infer_frequencies(x_po, b["freq_keys"], b["freq_types"], b["freq_maps"])
 
-    # kr_mat_gls prediction
     km = po["kr_mat_gls"]
     zn = km["sc"].transform(np.log1p(km["imp"].transform(nt).clip(min=0))).clip(-4, 4)
     t1 = np.column_stack([zn / km["scale_n"], ct / km["cat_den"]]).astype(np.float32)
@@ -168,7 +163,6 @@ else:
         r2 = cdist(t2[i:i+512], km["t2"])
         z_mat[i:i+512] = 0.45 * (km["mean_y"] + ((1 + r1) * np.exp(-r1)) @ km["dual1"]) + 0.55 * (km["mean_y"] + ((1 + r2) * np.exp(-r2)) @ km["dual2"])
 
-    # reg_exp + freq_exp_gls predictions
     x_exp = np.column_stack([nt, ct])
     probs = po["gate"].predict_proba(x_exp)
     z_exp = sum(probs[:, j] * m.predict(x_exp) for j, m in enumerate(po["experts"]))
@@ -177,11 +171,18 @@ else:
     fq_probs = po["fq_gate"].predict_proba(x_fq)
     z_freq = sum(fq_probs[:, j] * m.predict(x_fq) for j, m in enumerate(po["fq_experts"]))
 
-    # X_fresh_lgb dataframe (matches training column order and category codes exactly)
     x_rat = build_rat_block(raw_df, b["raw_cols"], xf.index)
     x_fr = fresh_features(raw_df)[b["fresh_extra_cols"]]
     fq_df = pd.DataFrame(fq, columns=[f"fq_{i}" for i in range(fq.shape[1])], index=xf.index)
-    x_full = pd.concat([xf, x_rat, x_fr, fq_df], axis=1)[b["fresh_cols_order"]].copy()
+    x_fresh_raw = pd.concat([xf, x_rat, x_fr, fq_df], axis=1)[b["fresh_cols_order"]].copy()
+
+    x_bsp_sk = x_fresh_raw.copy()
+    for c in b["bsp_skew_cols"]:
+        x_bsp_sk[c] = np.log1p(x_bsp_sk[c].clip(lower=0))
+
+    x_xo = b["xgb_pre"].transform(x_fresh_raw)
+
+    x_full = x_fresh_raw.copy()
     for c, cats in b["cat_levels"].items():
         x_full[c] = pd.Categorical(x_full[c].where(x_full[c].isin(cats)), categories=cats)
 
@@ -190,7 +191,8 @@ else:
         w["lgb_fresh_gls"] * np.mean([m.predict(x_full) for m in b["lgb_fresh_models"]], axis=0)
         + w["lgb_fresh_hub_gls"] * np.mean([m.predict(x_full) + sh for m, sh in zip(b["lgb_fresh_hub_models"], b["fresh_hub_shifts"])], axis=0)
         + w["p_hgb"] * np.mean([m.predict(xf) for m in b["hgb_models"]], axis=0)
-        + w["p_bsp"] * b["bsp_pipe"].predict(xs)
+        + w["xgb_fresh_hub_gls"] * np.mean([m.predict(x_xo) + sh for m, sh in zip(b["xgb_fresh_hub_models"], b["xgb_hub_shifts"])], axis=0)
+        + w["bsp_fresh_gls"] * b["bsp_fresh_pipe"].predict(x_bsp_sk)
         + w["kr_mat_gls"] * z_mat
         + w["freq_exp_gls"] * z_freq
         + w["reg_exp"] * z_exp
