@@ -3,7 +3,7 @@ import numpy as np
 import pandas as pd
 from scipy.spatial.distance import cdist
 
-USE_PUBLIC_CAL = True  # Path B: Ship 2 calibration on Public slice; set False for Path A unbiased Private LB
+USE_PUBLIC_CAL = True  # Path B: Ship 2 Public calibration; set False for unbiased Path A
 
 
 def add_old_fe(df):
@@ -36,6 +36,58 @@ def add_old_fe(df):
     return x
 
 
+def reconstruct_measurements(frame):
+    result = frame.copy()
+    added = frame["lines_added_total"].to_numpy(float)
+    deleted = frame["lines_deleted_total"].to_numpy(float)
+    ratio = frame["churn_ratio"].to_numpy(float)
+    first_share = frame["pct_code_in_first_commit"].to_numpy(float)
+    candidates = added[:, None] + np.arange(-50, 51)
+    deletion = np.rint(candidates * ratio[:, None])
+    first = np.rint(candidates * first_share[:, None])
+    feasible = (candidates >= 0) & (np.abs(deletion - deleted[:, None]) <= 50)
+    feasible &= np.abs(deletion - candidates * ratio[:, None]) <= 0.000051 * candidates + 1e-7
+    has_first = np.isfinite(first_share)
+    feasible[has_first] &= np.abs(first[has_first] - candidates[has_first] * first_share[has_first, None]) <= 0.000051 * candidates[has_first] + 1e-7
+    weights = feasible.astype(float)
+    count = weights.sum(axis=1)
+    denominator = np.maximum(1, count)
+    mean_added = np.where(count > 0, (weights * np.nan_to_num(candidates)).sum(axis=1) / denominator, added)
+    mean_deleted = (weights * np.nan_to_num(deletion)).sum(axis=1) / denominator
+    result["lines_added_total"] = np.where(count > 0, mean_added, added)
+    result["lines_deleted_total"] = np.where(count > 0, mean_deleted, deleted)
+    measured_source = frame["avg_file_length"] * frame["num_source_files"]
+    result["lines_of_code"] = measured_source.fillna(frame["lines_of_code"])
+    result["rounding_solutions"] = count
+    diff = np.nan_to_num(candidates - mean_added[:, None])
+    result["rounding_uncertainty"] = np.where(count > 0, np.sqrt((weights * diff ** 2).sum(axis=1) / denominator), 0.0)
+    return result
+
+
+def fresh_features(frame):
+    result = reconstruct_measurements(frame)
+    commits = (result["num_commits"] - result["num_merge_commits"]).clip(lower=0)
+    days = result["active_commit_days"].clip(lower=1)
+    authors = result["num_commit_authors"].clip(lower=1)
+    result["specific_commits"] = np.rint(commits * (1 - result["pct_generic_commit_msgs"]))
+    result["generic_commits"] = commits - result["specific_commits"]
+    result["message_characters"] = np.rint(commits * result["avg_commit_msg_length"])
+    result["first_commit_lines"] = np.rint(result["lines_added_total"] * result["pct_code_in_first_commit"])
+    result["later_lines"] = result["lines_added_total"] - result["first_commit_lines"]
+    result["substantive_changes"] = result["later_lines"] + result["lines_deleted_total"]
+    result["authored_commits"] = commits / authors
+    result["authored_days"] = days / authors
+    result["authored_changes"] = result["substantive_changes"] / authors
+    result["inactive_span"] = (result["project_span_days"] + 1 - days).clip(lower=0)
+    result["integration_share"] = result["num_merge_commits"] / result["num_commits"].clip(lower=1)
+    result["upload_concentration"] = result["max_lines_in_one_commit"] / (1 + result["lines_added_total"])
+    result["typical_edit_volume"] = result["median_lines_per_commit"] * commits
+    result["code_per_directory"] = result["lines_of_code"] / (1 + result["num_directories"])
+    result["code_per_dependency"] = result["lines_of_code"] / (1 + result["num_dependencies"])
+    result["readme_words_per_file"] = result["readme_word_count"] / (1 + result["num_source_files"])
+    return result
+
+
 def build_rat_block(d_in, raw_cols, idx):
     nm = (d_in["num_commits"].fillna(1) - d_in["num_merge_commits"].fillna(0)).clip(lower=1)
     nc = d_in["num_commits"].fillna(1).clip(lower=1)
@@ -60,6 +112,15 @@ def build_rat_block(d_in, raw_cols, idx):
         "work_session_proxy": np.log1p(acd) * np.log1p(nc / acd),
         "typical_commit_work": np.log1p(d_in["median_lines_per_commit"].fillna(0).clip(lower=0) * nm),
     }, index=idx)
+
+
+def infer_frequencies(x_po, freq_keys, freq_types, freq_maps):
+    cols_out = []
+    for cols, cmap in zip(freq_keys, freq_maps):
+        t_sub = {c: freq_types[c] for c in cols}
+        h = pd.util.hash_pandas_object(x_po[cols].astype(t_sub), index=False)
+        cols_out.append(np.log1p(h.map(cmap).fillna(0)).to_numpy(float))
+    return np.column_stack(cols_out)
 
 
 test = pd.read_csv("./test.csv", dtype={"project_id": str})
@@ -87,14 +148,6 @@ else:
     x["loc_per_author"] = x["lines_of_code"] / x["num_commit_authors"].clip(lower=1)
 
     xf = x[b["num_c"] + b["cat_base"]]
-    x_rat = pd.concat([xf, build_rat_block(raw_df, b["raw_cols"], xf.index)], axis=1)
-
-    xg = xf.copy()
-    x_rat_g = x_rat[b["rat_nums"] + b["cat_base"]].copy()
-    for c, cats in b["cat_levels"].items():
-        xg[c] = pd.Categorical(xg[c].where(xg[c].isin(cats)), categories=cats)
-        x_rat_g[c] = pd.Categorical(x_rat_g[c].where(x_rat_g[c].isin(cats)), categories=cats)
-
     xs = xf.copy()
     for c in b["skew_num"]:
         xs[c] = np.log1p(xs[c].clip(lower=0))
@@ -102,8 +155,10 @@ else:
     po = b["po"]
     x_po = add_old_fe(raw_df)
     nt, ct = x_po[po["num_po"]], po["enc"].transform(x_po[po["cat_po"]].astype("string").fillna("?"))
+    fq = infer_frequencies(x_po, b["freq_keys"], b["freq_types"], b["freq_maps"])
 
-    km = po["kr_mat"]
+    # kr_mat_gls prediction
+    km = po["kr_mat_gls"]
     zn = km["sc"].transform(np.log1p(km["imp"].transform(nt).clip(min=0))).clip(-4, 4)
     t1 = np.column_stack([zn / km["scale_n"], ct / km["cat_den"]]).astype(np.float32)
     t2 = t1 @ km["tm"]
@@ -113,21 +168,31 @@ else:
         r2 = cdist(t2[i:i+512], km["t2"])
         z_mat[i:i+512] = 0.45 * (km["mean_y"] + ((1 + r1) * np.exp(-r1)) @ km["dual1"]) + 0.55 * (km["mean_y"] + ((1 + r2) * np.exp(-r2)) @ km["dual2"])
 
+    # reg_exp + freq_exp_gls predictions
     x_exp = np.column_stack([nt, ct])
     probs = po["gate"].predict_proba(x_exp)
     z_exp = sum(probs[:, j] * m.predict(x_exp) for j, m in enumerate(po["experts"]))
 
-    x_hgb_gls = b["hgb_pre"].transform(xf)
+    x_fq = np.column_stack([nt, fq, ct])
+    fq_probs = po["fq_gate"].predict_proba(x_fq)
+    z_freq = sum(fq_probs[:, j] * m.predict(x_fq) for j, m in enumerate(po["fq_experts"]))
+
+    # X_fresh_lgb dataframe (matches training column order and category codes exactly)
+    x_rat = build_rat_block(raw_df, b["raw_cols"], xf.index)
+    x_fr = fresh_features(raw_df)[b["fresh_extra_cols"]]
+    fq_df = pd.DataFrame(fq, columns=[f"fq_{i}" for i in range(fq.shape[1])], index=xf.index)
+    x_full = pd.concat([xf, x_rat, x_fr, fq_df], axis=1)[b["fresh_cols_order"]].copy()
+    for c, cats in b["cat_levels"].items():
+        x_full[c] = pd.Categorical(x_full[c].where(x_full[c].isin(cats)), categories=cats)
 
     w = b["weights"]
     z = (
-        w["lgb_rat_gls"] * np.mean([m.predict(x_rat_g) for m in b["lgb_rat_models"]], axis=0)
-        + w["lgb_hub_gls"] * np.mean([m.predict(xg) + sh for m, sh in zip(b["lgb_hub_models"], b["hub_shifts"])], axis=0)
-        + w["hgb_gls"] * np.mean([m.predict(x_hgb_gls) for m in b["hgb_gls_models"]], axis=0)
+        w["lgb_fresh_gls"] * np.mean([m.predict(x_full) for m in b["lgb_fresh_models"]], axis=0)
+        + w["lgb_fresh_hub_gls"] * np.mean([m.predict(x_full) + sh for m, sh in zip(b["lgb_fresh_hub_models"], b["fresh_hub_shifts"])], axis=0)
         + w["p_hgb"] * np.mean([m.predict(xf) for m in b["hgb_models"]], axis=0)
-        + w["p_svr"] * b["svr_pipe"].predict(xs)
         + w["p_bsp"] * b["bsp_pipe"].predict(xs)
-        + w["kr_mat"] * z_mat
+        + w["kr_mat_gls"] * z_mat
+        + w["freq_exp_gls"] * z_freq
         + w["reg_exp"] * z_exp
     )
 
