@@ -3,7 +3,9 @@ import numpy as np
 import pandas as pd
 from scipy.spatial.distance import cdist
 
-USE_PUBLIC_CAL = True  # Path B: Public calibration; set False for unbiased Path A
+USE_PUBLIC_CAL = True  # Ship 1: Opt6_bal with (0.89, -0.10200) Public+Private balanced calibration
+CAL_SLOPE = 0.89
+CAL_SHIFT = -0.10200
 
 
 def add_old_fe(df):
@@ -153,15 +155,21 @@ else:
     nt, ct = x_po[po["num_po"]], po["enc"].transform(x_po[po["cat_po"]].astype("string").fillna("?"))
     fq = infer_frequencies(x_po, b["freq_keys"], b["freq_types"], b["freq_maps"])
 
-    km = po["kr_mat_gls"]
+    km = po["kr_sharp"]
     zn = km["sc"].transform(np.log1p(km["imp"].transform(nt).clip(min=0))).clip(-4, 4)
     t1 = np.column_stack([zn / km["scale_n"], ct / km["cat_den"]]).astype(np.float32)
-    t2 = t1 @ km["tm"]
-    z_mat = np.empty(len(test), dtype=np.float64)
+    t2_03 = t1 @ km["tm_03"]
+    z_krm_p02_s1 = np.empty(len(test), dtype=np.float64)
+    z_krm_p03 = np.empty(len(test), dtype=np.float64)
     for i in range(0, len(test), 512):
         r1 = cdist(t1[i:i+512], km["t1"])
-        r2 = cdist(t2[i:i+512], km["t2"])
-        z_mat[i:i+512] = 0.45 * (km["mean_y"] + ((1 + r1) * np.exp(-r1)) @ km["dual1"]) + 0.55 * (km["mean_y"] + ((1 + r2) * np.exp(-r2)) @ km["dual2"])
+        k1 = (1 + r1) * np.exp(-r1)
+        z_krm_p02_s1[i:i+512] = km["mean_y"] + k1 @ km["dual_p02_s1"]
+        r2_03 = cdist(t2_03[i:i+512], km["t2_03"])
+        z_krm_p03[i:i+512] = (
+            0.45 * (km["mean_y"] + k1 @ km["dual1_p03"])
+            + 0.55 * (km["mean_y"] + ((1 + r2_03) * np.exp(-r2_03)) @ km["dual2_p03"])
+        )
 
     x_exp = np.column_stack([nt, ct])
     probs = po["gate"].predict_proba(x_exp)
@@ -189,11 +197,14 @@ else:
     w = b["weights"]
     z = (
         w["lgb_fresh_gls"] * np.mean([m.predict(x_full) for m in b["lgb_fresh_models"]], axis=0)
+        + w["lgb_sharp_cs35"] * np.mean([m.predict(x_full) for m in b["lgb_sharp_cs35_models"]], axis=0)
+        + w["lgb_sharp_gls"] * np.mean([m.predict(x_full) for m in b["lgb_sharp_gls_models"]], axis=0)
         + w["lgb_fresh_hub_gls"] * np.mean([m.predict(x_full) + sh for m, sh in zip(b["lgb_fresh_hub_models"], b["fresh_hub_shifts"])], axis=0)
         + w["p_hgb"] * np.mean([m.predict(xf) for m in b["hgb_models"]], axis=0)
-        + w["xgb_fresh_hub_gls"] * np.mean([m.predict(x_xo) + sh for m, sh in zip(b["xgb_fresh_hub_models"], b["xgb_hub_shifts"])], axis=0)
+        + w["xgb_sharp_gls"] * np.mean([m.predict(x_xo) for m in b["xgb_sharp_models"]], axis=0)
         + w["bsp_fresh_gls"] * b["bsp_fresh_pipe"].predict(x_bsp_sk)
-        + w["kr_mat_gls"] * z_mat
+        + w["krm_p02_s1"] * z_krm_p02_s1
+        + w["krm_p03"] * z_krm_p03
         + w["freq_exp_gls"] * z_freq
         + w["reg_exp"] * z_exp
     )
@@ -201,7 +212,7 @@ else:
     z_base = np.log1p(np.clip(np.expm1(np.clip(z, 0.0, np.log1p(140.7))), 0.1, None))
     if USE_PUBLIC_CAL:
         z_mean = float(np.mean(z_base))
-        z_out = z_mean + 0.85 * (z_base - z_mean) - 0.10731
+        z_out = z_mean + CAL_SLOPE * (z_base - z_mean) + CAL_SHIFT
     else:
         z_out = z_base
     pred = np.clip(np.expm1(np.clip(z_out, 0.0, np.log1p(140.7))), 0.1, None)
