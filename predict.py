@@ -4,9 +4,9 @@ import pandas as pd
 from scipy.spatial.distance import cdist
 from scipy.special import softmax
 
-USE_PUBLIC_CAL = True  # Ship 4/5 (Opt11_Bal @ slope-corrected Pub+Priv target 0.935/-0.10400); False for Path A
-CAL_SLOPE = 0.935
-CAL_SHIFT = -0.10400
+USE_PUBLIC_CAL = True  # Ship 5/5 (Opt11_Bal @ 4-pt Joint Optimum 0.875/-0.08300); False for Path A
+CAL_SLOPE = 0.875
+CAL_SHIFT = -0.08300
 BOOL_COLS = [
     "has_tests", "has_ci_config", "has_dockerfile", "has_backend",
     "has_database", "has_docs_folder", "has_license", "has_custom_domain",
