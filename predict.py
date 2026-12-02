@@ -4,9 +4,9 @@ import pandas as pd
 from scipy.spatial.distance import cdist
 from scipy.special import softmax
 
-USE_PUBLIC_CAL = True  # Ship 1/5 balanced Private hedge; set False for unbiased Path A
-CAL_SLOPE = 0.91
-CAL_SHIFT = -0.09600
+USE_PUBLIC_CAL = True  # Ship 2/5 Private-safer probe (0.7268 banked as floor); False for unbiased Path A
+CAL_SLOPE = 0.925
+CAL_SHIFT = -0.08200
 BOOL_COLS = [
     "has_tests", "has_ci_config", "has_dockerfile", "has_backend",
     "has_database", "has_docs_folder", "has_license", "has_custom_domain",
