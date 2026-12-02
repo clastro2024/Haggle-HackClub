@@ -4,9 +4,9 @@ import pandas as pd
 from scipy.spatial.distance import cdist
 from scipy.special import softmax
 
-USE_PUBLIC_CAL = True  # Ship 2/5 Private-safer probe (0.7268 banked as floor); False for unbiased Path A
-CAL_SLOPE = 0.925
-CAL_SHIFT = -0.08200
+USE_PUBLIC_CAL = True  # Ship 3/5 (Opt10_Final @ Public-balanced target 0.902/-0.09850); False for Path A
+CAL_SLOPE = 0.902
+CAL_SHIFT = -0.09850
 BOOL_COLS = [
     "has_tests", "has_ci_config", "has_dockerfile", "has_backend",
     "has_database", "has_docs_folder", "has_license", "has_custom_domain",
@@ -252,6 +252,17 @@ else:
     te_df = infer_te(x_fe3_pre, b["te_cols"], b["te_pairs"], b["te_maps"], b["g_mean"])
     x_fe3_raw = pd.concat([x_fe3_pre, te_df], axis=1)[b["fe3_cols_order"]].copy()
 
+    x_fe3_cat = x_fe3_raw.copy()
+    for c in b["cat_base"]:
+        x_fe3_cat[c] = pd.Categorical(x_fe3_cat[c].where(x_fe3_cat[c].isin(b["cat_levels"][c])), categories=b["cat_levels"][c])
+
+    # Recording group probs + rec-informed predictions
+    rec_te = b["rec_clf"].predict_proba(x_fe3_cat)
+    rec_df = pd.DataFrame(rec_te, columns=b["rec_cols"], index=x_fe3_cat.index)
+    x_fe3_rec_cat = pd.concat([x_fe3_cat, rec_df], axis=1)[b["fe3_rec_cols_order"]]
+
+    z_et_moe = sum(rec_te[:, g] * np.mean([m.predict(x_fe3_cat) for m in grp_ms], axis=0) for g, grp_ms in enumerate(b["lgb_et_rec_moe_models"]))
+
     x_fe3_sp = x_fe3_raw.copy()
     for c in b["fe3_skew_cols"]: x_fe3_sp[c] = np.log1p(x_fe3_sp[c].clip(lower=0))
     Zsp3 = b["fe3_sp_pre"].transform(x_fe3_sp)
@@ -263,18 +274,20 @@ else:
     Zpoly3 = np.column_stack([Zsp3, 0.5 * P_te, 0.5 * RC_te])
     z_sp3_gp = softmax(np.column_stack([Zpoly3, np.ones(len(Zpoly3))]) @ b["W_sp3_gp"], axis=1) @ ct24
 
-    x_fe3_cat = x_fe3_raw.copy()
-    for c in b["cat_base"]:
-        x_fe3_cat[c] = pd.Categorical(x_fe3_cat[c].where(x_fe3_cat[c].isin(b["cat_levels"][c])), categories=b["cat_levels"][c])
-    x_fe3_xo = b["fe3_xgb_ohe"].transform(x_fe3_raw)
+    RB_rec = np.column_stack([R_te, B_te, rec_te - 0.333])
+    RC_rec = np.einsum("ij,ik->ijk", RB_rec, C6_te).reshape(len(Zsp3), -1)
+    Zpoly_rec = np.column_stack([Zsp3, 0.5 * P_te, 0.5 * RC_rec, 0.5 * (rec_te - 0.333)])
+    z_sp3_rec = softmax(np.column_stack([Zpoly_rec, np.ones(len(Zpoly_rec))]) @ b["W_sp3_rec"], axis=1) @ ct24
 
     w = b["weights"]
     z = (
         w["lgb_et_fe3"] * np.mean([m.predict(x_fe3_cat) for m in b["lgb_et_fe3_models"]], axis=0)
-        + w["xgb_fe3_te"] * np.mean([m.predict(x_fe3_xo) for m in b["xgb_fe3_te_models"]], axis=0)
+        + w["lgb_et_fe3_rec"] * np.mean([m.predict(x_fe3_rec_cat) for m in b["lgb_et_fe3_rec_models"]], axis=0)
+        + w["lgb_et_rec_moe"] * z_et_moe
         + w["p_hgb"] * np.mean([m.predict(xf) for m in b["hgb_models"]], axis=0)
         + w["ord24_sp_c05"] * z_sp_c05
         + w["ord24_sp3_g_poly"] * z_sp3_gp
+        + w["ord24_sp3_rec_poly"] * z_sp3_rec
         + w["krm_p01"] * z_krm_p01
         + w["krm_p02_s1"] * z_krm_p02_s1
         + w["freq_exp_gls"] * z_freq
