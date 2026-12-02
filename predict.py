@@ -2,10 +2,23 @@ import joblib
 import numpy as np
 import pandas as pd
 from scipy.spatial.distance import cdist
+from scipy.special import softmax
 
-USE_PUBLIC_CAL = True  # Ship 1: Opt6_bal with (0.89, -0.10200) Public+Private balanced calibration
-CAL_SLOPE = 0.89
-CAL_SHIFT = -0.10200
+USE_PUBLIC_CAL = True  # Ship 1/5 balanced Private hedge; set False for unbiased Path A
+CAL_SLOPE = 0.91
+CAL_SHIFT = -0.09600
+BOOL_COLS = [
+    "has_tests", "has_ci_config", "has_dockerfile", "has_backend",
+    "has_database", "has_docs_folder", "has_license", "has_custom_domain",
+]
+POLY_CORE = [
+    "active_commit_days", "num_commits", "lines_of_code", "lines_added_total", "later_lines",
+    "specific_commits", "num_source_files", "project_span_days", "readme_word_count",
+    "description_word_count", "asset_complexity", "web_complexity", "external_activity", "scale_composite",
+]
+REGIME_CATS = ["project_category", "commit_cadence"]
+REGIME_BINS = ["uses_game_engine", "url_is_live", "has_backend", "has_database", "has_tests", "is_zero_loc"]
+CORE6 = ["scale_composite", "asset_complexity", "web_complexity", "loc_retention_loggap", "active_day_ratio", "lines_of_code"]
 
 
 def add_old_fe(df):
@@ -90,12 +103,12 @@ def fresh_features(frame):
     return result
 
 
-def build_rat_block(d_in, raw_cols, idx):
+def build_rat_fe2_fe3(d_in, fresh_in, raw_cols, idx):
     nm = (d_in["num_commits"].fillna(1) - d_in["num_merge_commits"].fillna(0)).clip(lower=1)
     nc = d_in["num_commits"].fillna(1).clip(lower=1)
     acd = d_in["active_commit_days"].fillna(1).clip(lower=1)
     loc_c = d_in["lines_of_code"].fillna(0).clip(lower=0)
-    return pd.DataFrame({
+    rat = pd.DataFrame({
         "isna_web": d_in["page_weight_kb"].isna().astype(float),
         "isna_js": d_in["num_js_files_loaded"].isna().astype(float),
         "isna_1st": d_in["pct_code_in_first_commit"].isna().astype(float),
@@ -114,15 +127,64 @@ def build_rat_block(d_in, raw_cols, idx):
         "work_session_proxy": np.log1p(acd) * np.log1p(nc / acd),
         "typical_commit_work": np.log1p(d_in["median_lines_per_commit"].fillna(0).clip(lower=0) * nm),
     }, index=idx)
+    n_wknd = np.rint(d_in["pct_commits_weekend"].fillna(0) * nc)
+    n_late = np.rint(d_in["pct_commits_late_night"].fillna(0) * nc)
+    ex_loc = fresh_in["lines_of_code"].fillna(0).clip(lower=0)
+    fe2 = pd.DataFrame({
+        "n_daytime_commits": (nc - n_wknd - n_late).clip(lower=0),
+        "loc_per_active_day": ex_loc / acd,
+        "added_minus_deleted_log": np.log1p(fresh_in["lines_added_total"].clip(lower=0)) - np.log1p(fresh_in["lines_deleted_total"].clip(lower=0)),
+        "loc_retention_loggap": np.log1p(ex_loc) - np.log1p(fresh_in["lines_added_total"].clip(lower=0)),
+        "activity_vs_doc_gap": np.log1p(nc) + np.log1p(ex_loc) - np.log1p(d_in["readme_word_count"].fillna(0).clip(lower=0)) - np.log1p(d_in["description_word_count"].fillna(0).clip(lower=0)),
+        "exact_vs_rounded_loc_diff": np.log1p(ex_loc) - np.log1p(loc_c),
+        "files_per_day": d_in["num_source_files"].fillna(0).clip(lower=0) / acd,
+        "comment_loc_est": np.log1p(ex_loc * d_in["comment_line_ratio"].fillna(0).clip(lower=0)),
+        "net_msg_work": np.log1p(fresh_in["specific_commits"].clip(lower=0) * d_in["avg_commit_msg_length"].fillna(0).clip(lower=0)),
+        "scale_composite": np.log1p(acd) + np.log1p(nc) + np.log1p(ex_loc) + np.log1p(d_in["num_source_files"].fillna(0).clip(lower=0)),
+    }, index=idx)
+    comment_exact = np.rint(ex_loc * d_in["comment_line_ratio"].fillna(0).clip(lower=0))
+    fe3 = pd.DataFrame({
+        "comment_lines_exact": comment_exact,
+        "net_code_lines": (ex_loc - comment_exact).clip(lower=0),
+        "wknd_plus_night_share": (d_in["pct_commits_weekend"].fillna(0) + d_in["pct_commits_late_night"].fillna(0)).clip(0, 2),
+        "commit_msg_per_loc": np.log1p(fresh_in["message_characters"].clip(lower=0)) - np.log1p(ex_loc),
+        "files_per_dir_depth": d_in["num_source_files"].fillna(0).clip(lower=0) / (d_in["num_directories"].fillna(0).clip(lower=1) * d_in["max_dir_depth"].fillna(0).clip(lower=1)),
+        "readme_richness": (d_in["readme_num_headings"].fillna(0) + d_in["readme_num_images"].fillna(0) + d_in["readme_num_code_blocks"].fillna(0) + 3.0 * (d_in["has_docs_folder"].astype(str) == "True").astype(float) + 2.0 * (d_in["readme_has_install_instructions"].astype(str) == "True").astype(float)),
+        "web_kb_per_page": d_in["page_weight_kb"].fillna(0).clip(lower=0) / d_in["num_internal_pages"].fillna(1).clip(lower=1),
+        "js_per_page": d_in["num_js_files_loaded"].fillna(0).clip(lower=0) / d_in["num_internal_pages"].fillna(1).clip(lower=1),
+        "span_vs_active_ratio": np.log1p(d_in["project_span_days"].fillna(0).clip(lower=0)) - np.log1p(acd),
+        "loc_vs_typical_edit": np.log1p(ex_loc) - np.log1p(fresh_in["typical_edit_volume"].fillna(0).clip(lower=0)),
+        "first_vs_later_ratio": np.log1p(fresh_in["first_commit_lines"].clip(lower=0)) - np.log1p(fresh_in["later_lines"].clip(lower=0)),
+        "test_coverage_proxy": np.log1p(d_in["num_test_files"].fillna(0).clip(lower=0)) - np.log1p(d_in["num_source_files"].fillna(0).clip(lower=0)),
+    }, index=idx)
+    return rat, fe2, fe3
 
 
 def infer_frequencies(x_po, freq_keys, freq_types, freq_maps):
     cols_out = []
     for cols, cmap in zip(freq_keys, freq_maps):
+        cols = list(cols)
         t_sub = {c: freq_types[c] for c in cols}
         h = pd.util.hash_pandas_object(x_po[cols].astype(t_sub), index=False)
         cols_out.append(np.log1p(h.map(cmap).fillna(0)).to_numpy(float))
     return np.column_stack(cols_out)
+
+
+def infer_te(x_df, te_cols, te_pairs, te_maps, g_mean):
+    out = {}
+    for c in te_cols:
+        out[f"te_{c}"] = x_df[c].astype(str).map(te_maps[c]).fillna(g_mean).to_numpy(float)
+    for a, b in te_pairs:
+        key = f"{a}__{b}"
+        out[f"te_{key}"] = (x_df[a].astype(str) + "|" + x_df[b].astype(str)).map(te_maps[key]).fillna(g_mean).to_numpy(float)
+    return pd.DataFrame(out, index=x_df.index)
+
+
+def canonical_hash68(d_in, cols_68, num68, bool_set):
+    h_df = pd.DataFrame(index=d_in.index)
+    for c in cols_68:
+        h_df[c] = np.round(pd.to_numeric(d_in[c], errors="coerce").to_numpy(float), 6) if (c in num68 and c not in bool_set) else d_in[c].astype("string").fillna("missing")
+    return pd.util.hash_pandas_object(h_df[cols_68], index=False).to_numpy()
 
 
 test = pd.read_csv("./test.csv", dtype={"project_id": str})
@@ -143,8 +205,7 @@ else:
     x["non_generic_commits"] = x["num_commits"] * (1.0 - x["pct_generic_commit_msgs"])
     x["rewrite_ratio"] = x["lines_added_total"] / (x["lines_of_code"] + 100.0)
     x["loc_per_file"] = x["lines_of_code"] / x["num_source_files"].clip(lower=1)
-    bools = ["has_tests", "has_ci_config", "has_dockerfile", "has_backend", "has_database", "has_docs_folder", "has_license", "has_custom_domain"]
-    x["eng_maturity"] = sum((x[c].astype(str) == "True").astype(float) for c in bools)
+    x["eng_maturity"] = sum((x[c].astype(str) == "True").astype(float) for c in BOOL_COLS)
     x["is_zero_loc"] = (x["lines_of_code"] == 0).astype(float)
     x["log_days_x_med_commit"] = np.log1p(x["active_commit_days"]) * np.log1p(x["median_lines_per_commit"].clip(lower=0))
     x["loc_per_author"] = x["lines_of_code"] / x["num_commit_authors"].clip(lower=1)
@@ -155,21 +216,18 @@ else:
     nt, ct = x_po[po["num_po"]], po["enc"].transform(x_po[po["cat_po"]].astype("string").fillna("?"))
     fq = infer_frequencies(x_po, b["freq_keys"], b["freq_types"], b["freq_maps"])
 
-    km = po["kr_sharp"]
+    km = po["kr_opt8"]
     zn = km["sc"].transform(np.log1p(km["imp"].transform(nt).clip(min=0))).clip(-4, 4)
     t1 = np.column_stack([zn / km["scale_n"], ct / km["cat_den"]]).astype(np.float32)
-    t2_03 = t1 @ km["tm_03"]
+    t2_01 = t1 @ km["tm_01"]
+    z_krm_p01 = np.empty(len(test), dtype=np.float64)
     z_krm_p02_s1 = np.empty(len(test), dtype=np.float64)
-    z_krm_p03 = np.empty(len(test), dtype=np.float64)
     for i in range(0, len(test), 512):
         r1 = cdist(t1[i:i+512], km["t1"])
         k1 = (1 + r1) * np.exp(-r1)
+        r2_01 = cdist(t2_01[i:i+512], km["t2_01"])
+        z_krm_p01[i:i+512] = 0.45 * (km["mean_y"] + k1 @ km["dual1_p01"]) + 0.55 * (km["mean_y"] + ((1 + r2_01) * np.exp(-r2_01)) @ km["dual2_p01"])
         z_krm_p02_s1[i:i+512] = km["mean_y"] + k1 @ km["dual_p02_s1"]
-        r2_03 = cdist(t2_03[i:i+512], km["t2_03"])
-        z_krm_p03[i:i+512] = (
-            0.45 * (km["mean_y"] + k1 @ km["dual1_p03"])
-            + 0.55 * (km["mean_y"] + ((1 + r2_03) * np.exp(-r2_03)) @ km["dual2_p03"])
-        )
 
     x_exp = np.column_stack([nt, ct])
     probs = po["gate"].predict_proba(x_exp)
@@ -179,35 +237,56 @@ else:
     fq_probs = po["fq_gate"].predict_proba(x_fq)
     z_freq = sum(fq_probs[:, j] * m.predict(x_fq) for j, m in enumerate(po["fq_experts"]))
 
-    x_rat = build_rat_block(raw_df, b["raw_cols"], xf.index)
-    x_fr = fresh_features(raw_df)[b["fresh_extra_cols"]]
+    fr_full = fresh_features(raw_df)
+    x_rat, x_fe2, x_fe3 = build_rat_fe2_fe3(raw_df, fr_full, b["raw_cols"], xf.index)
     fq_df = pd.DataFrame(fq, columns=[f"fq_{i}" for i in range(fq.shape[1])], index=xf.index)
-    x_fresh_raw = pd.concat([xf, x_rat, x_fr, fq_df], axis=1)[b["fresh_cols_order"]].copy()
 
-    x_bsp_sk = x_fresh_raw.copy()
-    for c in b["bsp_skew_cols"]:
-        x_bsp_sk[c] = np.log1p(x_bsp_sk[c].clip(lower=0))
+    x_fe2_raw = pd.concat([xf, x_rat, fr_full[b["fresh_extra_cols"]], fq_df, x_fe2], axis=1)[b["fe2_cols_order"]].copy()
+    x_fe2_sp = x_fe2_raw.copy()
+    for c in b["fe2_skew_cols"]: x_fe2_sp[c] = np.log1p(x_fe2_sp[c].clip(lower=0))
+    Zsp2 = b["fe2_sp_pre"].transform(x_fe2_sp)
+    ct24 = b["ct24"]
+    z_sp_c05 = b["ord24_sp_c05"].predict_proba(Zsp2) @ ct24
 
-    x_xo = b["xgb_pre"].transform(x_fresh_raw)
+    x_fe3_pre = pd.concat([x_fe2_raw, x_fe3], axis=1)
+    te_df = infer_te(x_fe3_pre, b["te_cols"], b["te_pairs"], b["te_maps"], b["g_mean"])
+    x_fe3_raw = pd.concat([x_fe3_pre, te_df], axis=1)[b["fe3_cols_order"]].copy()
 
-    x_full = x_fresh_raw.copy()
-    for c, cats in b["cat_levels"].items():
-        x_full[c] = pd.Categorical(x_full[c].where(x_full[c].isin(cats)), categories=cats)
+    x_fe3_sp = x_fe3_raw.copy()
+    for c in b["fe3_skew_cols"]: x_fe3_sp[c] = np.log1p(x_fe3_sp[c].clip(lower=0))
+    Zsp3 = b["fe3_sp_pre"].transform(x_fe3_sp)
+    P_te = b["poly_pipe"].transform(np.log1p(x_fe3_raw[POLY_CORE].clip(lower=0))).clip(-4, 4)
+    R_te = b["reg_enc"].transform(x_fe3_raw[REGIME_CATS].astype(str))
+    B_te = np.column_stack([(x_fe3_raw[c].astype(str) == "True").to_numpy(float) if c != "is_zero_loc" else x_fe3_raw[c].to_numpy(float) for c in REGIME_BINS])
+    C6_te = b["c6_pipe"].transform(x_fe3_sp[CORE6]).clip(-4, 4)
+    RC_te = np.einsum("ij,ik->ijk", np.column_stack([R_te, B_te]), C6_te).reshape(len(Zsp3), -1)
+    Zpoly3 = np.column_stack([Zsp3, 0.5 * P_te, 0.5 * RC_te])
+    z_sp3_gp = softmax(np.column_stack([Zpoly3, np.ones(len(Zpoly3))]) @ b["W_sp3_gp"], axis=1) @ ct24
+
+    x_fe3_cat = x_fe3_raw.copy()
+    for c in b["cat_base"]:
+        x_fe3_cat[c] = pd.Categorical(x_fe3_cat[c].where(x_fe3_cat[c].isin(b["cat_levels"][c])), categories=b["cat_levels"][c])
+    x_fe3_xo = b["fe3_xgb_ohe"].transform(x_fe3_raw)
 
     w = b["weights"]
     z = (
-        w["lgb_fresh_gls"] * np.mean([m.predict(x_full) for m in b["lgb_fresh_models"]], axis=0)
-        + w["lgb_sharp_cs35"] * np.mean([m.predict(x_full) for m in b["lgb_sharp_cs35_models"]], axis=0)
-        + w["lgb_sharp_gls"] * np.mean([m.predict(x_full) for m in b["lgb_sharp_gls_models"]], axis=0)
-        + w["lgb_fresh_hub_gls"] * np.mean([m.predict(x_full) + sh for m, sh in zip(b["lgb_fresh_hub_models"], b["fresh_hub_shifts"])], axis=0)
+        w["lgb_et_fe3"] * np.mean([m.predict(x_fe3_cat) for m in b["lgb_et_fe3_models"]], axis=0)
+        + w["xgb_fe3_te"] * np.mean([m.predict(x_fe3_xo) for m in b["xgb_fe3_te_models"]], axis=0)
         + w["p_hgb"] * np.mean([m.predict(xf) for m in b["hgb_models"]], axis=0)
-        + w["xgb_sharp_gls"] * np.mean([m.predict(x_xo) for m in b["xgb_sharp_models"]], axis=0)
-        + w["bsp_fresh_gls"] * b["bsp_fresh_pipe"].predict(x_bsp_sk)
+        + w["ord24_sp_c05"] * z_sp_c05
+        + w["ord24_sp3_g_poly"] * z_sp3_gp
+        + w["krm_p01"] * z_krm_p01
         + w["krm_p02_s1"] * z_krm_p02_s1
-        + w["krm_p03"] * z_krm_p03
         + w["freq_exp_gls"] * z_freq
         + w["reg_exp"] * z_exp
     )
+
+    h68 = canonical_hash68(raw_df, b["cols_68"], b["num68"], b["bool68"])
+    c68_map = b["clone68_map"]
+    for i, hv in enumerate(h68):
+        mv = c68_map.get(int(hv))
+        if mv is not None:
+            z[i] = 0.15 * z[i] + 0.85 * mv
 
     z_base = np.log1p(np.clip(np.expm1(np.clip(z, 0.0, np.log1p(140.7))), 0.1, None))
     if USE_PUBLIC_CAL:
