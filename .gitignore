@@ -1,3 +1,4 @@
 predict_old.py
 predict_new.py
 /.*
+/__pycache__
