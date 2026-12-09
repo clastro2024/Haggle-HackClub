@@ -33,9 +33,51 @@ Don't worry for now.... :)
     </ul>
   </details>
 
-## Week 2
+<br>
 
-## Week 1
+**To Run**, just:
+
+- run `pip install -r requirements.txt
+- place train & test data as `train.csv` or `test.csv` in the same folder as the code you will run
+- run `python3 predict.py` if latest week, or `python3 Week<X>/predict.py`, and replace `<X>` with the week no.
+
+As simple as that!
+
+## Weeks
+
+### Week 2
+
+---
+
+**Current Public/Private LB Rank:** _NA / NA_  
+**Current Public/Private LB Score (F1):** _NA / NA_
+
+(**Current Model**) _NONE_:
+
+Just my initial thoughts yet. Nothing done yet
+
+<br>
+
+<details open>
+  <summary><b>Updates 1 - Initial Thoughts (Dec 9th, 2026)</b></summary>
+  <p>
+    
+    **Well for now**, the only thing I see, is there is quite a lot of samples, but barely any data each... Infact the only thing I have is the video and their unfocused times...
+    So I guess I need to parse the video myself
+
+    Will start with deterministic algorithms for now. I think that can do a lot well <3_<3
+
+    I guess the Week 2 starts now!
+
+  </p>
+</details>
+
+<br>
+<br>
+
+### Week 1
+
+---
 
 **Final Public/Private LB Rank:** _#6 / #5_  
 **Final Public/Private LB Score (RMLSE):** _0.7267 / 0.6247_ (yes that much better)
@@ -53,7 +95,7 @@ Was very lazy and will try better for week 2....
 <br>
 
 <details>
-  <summary><b>Updates 1 (Nov 25th, 2026)</b></summary>
+  <summary><b>Updates 1 - First (Nov 25th, 2026)</b></summary>
   <p>
 
 **Currently**, I just prototyped a simple Random Forest Regressor tuned with Grid Search CV, as the model.
@@ -78,7 +120,7 @@ Next Steps:
 </details>
   
 <details open>
-  <summary><b>Updates 2 - Final (9th Dec, 2026)</b></summary>
+  <summary><b>Updates 2 - Final (Dec 9th, 2026)</b></summary>
   <p>
 
 **Finally**, Really didn't do much and whatever I did, I did it lazily... -\_-
